@@ -1,0 +1,189 @@
+import os
+import shutil
+import random
+import numpy as np
+import matplotlib.pyplot as plt
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Conv2D, MaxPooling2D, Flatten, Dense
+from sklearn.metrics import confusion_matrix, precision_recall_curve, average_precision_score
+import seaborn as sns
+from tensorflow.keras.callbacks import ModelCheckpoint
+from tensorflow.keras.preprocessing import image
+
+# Configurar rutas
+dataset_dir = 'dataset'  # Cambia esto a la ruta de tu dataset
+train_dir = 'train'  # Cambia esto a la ruta del directorio de entrenamiento
+val_dir = 'val'      # Cambia esto a la ruta del directorio de validación
+
+# Función para dividir el dataset en entrenamiento y validación (80/20)
+def dividir_dataset(dataset_dir, train_dir, val_dir, split_ratio=0.2):
+    os.makedirs(train_dir, exist_ok=True)
+    os.makedirs(val_dir, exist_ok=True)
+
+    clases = os.listdir(dataset_dir)
+
+    for clase in clases:
+        clase_dir = os.path.join(dataset_dir, clase)
+        
+        if os.path.isdir(clase_dir):
+            imagenes = os.listdir(clase_dir)
+            random.shuffle(imagenes)  # Mezclar imágenes aleatoriamente
+
+            num_val = int(len(imagenes) * split_ratio)
+            num_train = len(imagenes) - num_val
+
+            os.makedirs(os.path.join(train_dir, clase), exist_ok=True)
+            os.makedirs(os.path.join(val_dir, clase), exist_ok=True)
+
+            for i, imagen in enumerate(imagenes):
+                src_path = os.path.join(clase_dir, imagen)
+
+                # Verificar si el archivo de origen existe
+                if not os.path.isfile(src_path):
+                    print(f"No se encontró el archivo: {src_path}")
+                    continue
+
+                if i < num_train:
+                    dst_path = os.path.join(train_dir, clase, imagen)
+                else:
+                    dst_path = os.path.join(val_dir, clase, imagen)
+
+                # Crear el directorio de destino si no existe
+                os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+
+                try:
+                    shutil.move(src_path, dst_path)
+                except Exception as e:
+                    print(f"Error moviendo {src_path} a {dst_path}: {e}")
+
+# Cargar imágenes manualmente
+def load_images_from_directory(directory):
+    images = []
+    labels = []
+    class_indices = {}
+    
+    for label, clase in enumerate(os.listdir(directory)):
+        class_dir = os.path.join(directory, clase)
+        if os.path.isdir(class_dir):
+            class_indices[label] = clase
+            for img_file in os.listdir(class_dir):
+                img_path = os.path.join(class_dir, img_file)
+                img = image.load_img(img_path, target_size=(150, 150))  # Redimensionar
+                img_array = image.img_to_array(img) / 255.0  # Normalizar
+                images.append(img_array)
+                labels.append(label)
+
+    return np.array(images), np.array(labels), class_indices
+
+# Construir el modelo
+def build_model(num_classes):
+    model = Sequential([
+        Conv2D(32, (3, 3), activation='relu', input_shape=(150, 150, 3)),
+        MaxPooling2D(pool_size=(2, 2)),
+        Conv2D(64, (3, 3), activation='relu'),
+        MaxPooling2D(pool_size=(2, 2)),
+        Conv2D(128, (3, 3), activation='relu'),
+        MaxPooling2D(pool_size=(2, 2)),
+        Flatten(),
+        Dense(128, activation='relu'),
+        Dense(num_classes, activation='softmax')
+    ])
+    model.compile(optimizer='adam', loss='sparse_categorical_crossentropy', metrics=['accuracy'])
+    return model
+
+# Entrenamiento del modelo
+def train_model():
+    clases = os.listdir(dataset_dir)
+    num_classes = len(clases)
+    dividir_dataset(dataset_dir, train_dir, val_dir)
+    # Cargar imágenes manualmente
+    train_images, train_labels, class_indices_train = load_images_from_directory(train_dir)
+    val_images, val_labels, class_indices_val = load_images_from_directory(val_dir)
+
+    model = build_model(num_classes)
+
+    # Guardar el mejor modelo
+    checkpoint = ModelCheckpoint('modelo_sin_aumento.keras', save_best_only=True)
+
+    history = model.fit(
+        train_images, train_labels,
+        validation_data=(val_images, val_labels),
+        epochs=10,
+        callbacks=[checkpoint]
+    )
+
+    return model, history, class_indices_val, val_images, val_labels  # Devolver val_images y val_labels también
+
+def evaluate_model(model, val_images, val_labels):
+    # Obtener las predicciones
+    y_pred = model.predict(val_images)
+    
+    # Obtener las etiquetas verdaderas
+    y_true = val_labels
+    y_pred_classes = np.argmax(y_pred, axis=1)
+
+    return y_true, y_pred_classes, y_pred
+
+# Matriz de confusión
+def plot_confusion_matrix(y_true, y_pred_classes, class_indices):
+    cm = confusion_matrix(y_true, y_pred_classes)
+    plt.figure(figsize=(8, 6))
+    sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=class_indices.keys(), yticklabels=class_indices.keys())
+    plt.title('Matriz de Confusión')
+    plt.xlabel('Predicción')
+    plt.ylabel('Realidad')
+    plt.show()
+
+# Curva de Precisión y Recuperación
+def plot_precision_recall(y_true, y_pred, num_classes):
+    if num_classes > 2:
+        for i in range(num_classes):
+            precision, recall, _ = precision_recall_curve(y_true == i, y_pred[:, i])
+            average_precision = average_precision_score(y_true == i, y_pred[:, i])
+            
+            plt.plot(recall, precision, label=f'Clase {i} (AP = {average_precision:.2f})')
+        
+        plt.xlabel('Recall')
+        plt.ylabel('Precisión')
+        plt.title('Curvas de Precisión y Recuperación por Clase')
+        plt.legend()
+        plt.show()
+    else:
+        print("La curva de precisión y recuperación no se aplica para problemas binarios.")
+
+# Ejecutar el entrenamiento
+model, history, class_indices_val, val_images, val_labels = train_model()
+
+# Evaluar el modelo y graficar matriz de confusión y curva de precisión-recall
+y_true, y_pred_classes, y_pred = evaluate_model(model, val_images, val_labels)
+
+# Graficar matriz de confusión
+plot_confusion_matrix(y_true, y_pred_classes, class_indices_val)
+
+# Graficar curva de precisión y recuperación
+plot_precision_recall(y_true, y_pred, len(class_indices_val))
+
+# Graficar curvas de entrenamiento y validación
+plt.figure(figsize=(12, 4))
+
+# Gráfica de precisión
+plt.subplot(1, 2, 1)
+plt.plot(history.history['accuracy'], label='Precisión de Entrenamiento')
+plt.plot(history.history['val_accuracy'], label='Precisión de Validación')
+plt.title('Precisión del Modelo')
+plt.xlabel('Épocas')
+plt.ylabel('Precisión')
+plt.legend()
+
+# Gráfica de pérdida
+plt.subplot(1, 2, 2)
+plt.plot(history.history['loss'], label='Pérdida de Entrenamiento')
+plt.plot(history.history['val_loss'], label='Pérdida de Validación')
+plt.title('Pérdida del Modelo')
+plt.xlabel('Épocas')
+plt.ylabel('Pérdida')
+plt.legend()
+
+plt.tight_layout()
+plt.show()
